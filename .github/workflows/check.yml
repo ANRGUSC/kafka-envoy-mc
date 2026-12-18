@@ -1,0 +1,16 @@
+name: Kafka through Envoy
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pinned Stateright-TL engine
+        run: bash setup.sh
+      - name: Check and replay
+        run: bash run.sh
+      - name: Live Kafka and Envoy experiment
+        run: bash live.sh
