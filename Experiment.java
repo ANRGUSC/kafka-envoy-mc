@@ -19,9 +19,11 @@ class Experiment {
         var props = new Properties();
         props.put("bootstrap.servers", "127.0.0.1:19092");
         props.put("default.api.timeout.ms", "40000");
+        org.apache.kafka.common.Uuid topicId;
         try (var admin = Admin.create(props)) {
             admin.createTopics(List.of(new NewTopic(topic, 1, (short)1)))
                  .all().get(25, TimeUnit.SECONDS);
+            topicId = admin.describeTopics(List.of(topic)).allTopicNames().get().get(topic).topicId();
         }
         var config = new Properties();
         config.putAll(props);
@@ -40,8 +42,13 @@ class Experiment {
         var bytes = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("reply.bin")));
         short version = bytes.getShort();
         ResponseHeader.parse(bytes, ApiKeys.PRODUCE.responseHeaderVersion(version));
-        var response = ProduceResponse.parse(bytes, version);
-        var partition = response.data().responses().find(topic).partitionResponses().get(0);
+        var response = new ProduceResponse(new org.apache.kafka.common.message.ProduceResponseData(new ByteBufferAccessor(bytes), version));
+        var topics = response.data().responses();
+        if (topics.size() != 1) throw new AssertionError("Unexpected topic count");
+        var result = topics.iterator().next();
+        if (!topic.equals(result.name()) && !topicId.equals(result.getClass().getMethod("topicId").invoke(result)))
+            throw new AssertionError("Unexpected topic");
+        var partition = result.partitionResponses().get(0);
         if (partition.errorCode() != 0 || partition.baseOffset() != 0 || partition.index() != 0)
             throw new AssertionError("First append was not successful");
         props.put("enable.auto.commit", "false");

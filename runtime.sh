@@ -18,6 +18,7 @@ fetch() {
     echo "$digest  $file" | sha512sum -c -
 }
 case "$kv" in
+    4.4.0) kh=f5ceba8a265ab6bb2d68362b1f6859a95e15d60ef92ba83b43fdf065b557dc18e98d6383c15b9977320e25b3a2c8b6f11decb17b0fa6c0f163423793a0eb95cb ;;
     3.9.1) kh=1ea204ba73411737a275429ca976d440f007ff0957b90b19be41dc5a4bae52617267769be9f0b5791714d0b3c4c760605bd426faea39edd90763585523fa2cfe ;;
     3.8.1) kh=b43fada353b7dca51c0f90acf594ec1ce06b2344c046d4059d4deab0615e0e3e76e92eccdbdfa1adad1fbde76c5f25e71acd0db013fb4b1778827448b5285edf ;;
     *) echo "Unsupported Kafka version"; exit 1 ;;

@@ -24,7 +24,7 @@ def duplicate_table():
     if "KAFKA_LIBS" not in os.environ:
         return (False, True)
     rows = subprocess.check_output(
-        ["java", "-cp", os.environ["KAFKA_LIBS"], "KafkaDecision.java"],
+        ["java", "-cp", os.environ["KAFKA_LIBS"], os.getenv("DUPLICATE_SOURCE","KafkaDecision.java")],
         text=True).splitlines()
     print("Kafka findDuplicateBatch (empty, prior append):", rows)
     if len(rows) != 2 or not set(rows) <= {"true", "false"}:

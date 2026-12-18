@@ -7,4 +7,6 @@ cache="${XDG_CACHE_HOME:-$HOME/.cache}/kafka-envoy-mc"
 export KAFKA_LIBS="$cache/kafka_2.13-$kv/libs/*"
 export PATH="$PWD/.front/engine/target/release:$PATH"
 export PYTHONPATH="$PWD/.front/python"
-python3 check_failover.py "$1" | tee "$1/check.txt"
+checker=check_failover.py
+if [[ $kv == 4.4.0 ]]; then checker=kip1242.py; fi
+python3 "$checker" "$1" | tee "$1/check.txt"

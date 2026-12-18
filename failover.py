@@ -14,10 +14,15 @@ import base64
 kafka, envoy, out = map(Path, sys.argv[1:])
 nodes = (1, 2, 3)
 lanes = {"good": 21, "stale": 22, "repair": 23}
+kip = kafka.name.endswith("-4.4.0")
+if kip:
+    lanes["unchecked"] = 33
+    lanes["isolated"] = 34
+mismatch = {lane:asyncio.Event() for lane in ("repair","isolated")}
 processes = []
 frames = []
 probes = {}
-repaired = False
+repaired = set()
 
 
 def start(log, *cmd):
@@ -65,13 +70,17 @@ broker.heartbeat.interval.ms=1000
     return path
 
 
-async def proxy(lane, fixed=False):
+def fixed_name(lane):
+    return "fixed" if lane=="repair" else "restored"
+
+
+async def proxy(lane, fixed=False, warm=False):
     n = lanes[lane]
     listeners, clusters = [], []
     def address(port):
         return {"socket_address": {"address":"127.0.0.1", "port_value":port}}
     for i in nodes:
-        dest = i if fixed or lane == "good" or i == 1 else 5-i
+        dest = i if warm or fixed or lane == "good" or i == 1 else 5-i
         name = f"broker{i}"
         tcp = {"@type":"type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
                "cluster":name, "stat_prefix":name}
@@ -82,7 +91,7 @@ async def proxy(lane, fixed=False):
         clusters.append({"name":name, "connect_timeout":"1s", "type":"STATIC",
                          "load_assignment":{"cluster_name":name,
                          "endpoints":[{"lb_endpoints":[endpoint]}]}})
-    label = "fixed" if fixed else lane
+    label = "warm-"+lane if warm else (fixed_name(lane) if fixed else lane)
     path = out / (label+".json")
     path.write_text(json.dumps({"static_resources":{"listeners":listeners,
                                                      "clusters":clusters}}, indent=2))
@@ -91,7 +100,7 @@ async def proxy(lane, fixed=False):
     # Send a Kafka ApiVersions v0 request to each listener and identify
     # which upstream tap actually received it, even if broker 1 is down.
     for i in nodes:
-        cid = 900000 + n*100 + i + (10 if fixed else 0)
+        cid = 900000 + n*100 + i + (20 if warm else 10 if fixed else 0)
         _, w = await asyncio.open_connection("127.0.0.1", n*1000+i)
         w.write(struct.pack(">ihhih", 10, 18, 0, cid, 0))
         await w.drain()
@@ -128,7 +137,7 @@ async def tap(r, w, lane, node):
         async def requests(data):
             while True:
                 api, ver, cid = struct.unpack_from(">hhi", data, 4)
-                pending[cid] = (api, ver)
+                pending[cid] = (api, ver, data if api == 18 else None)
                 dst.write(data)
                 await dst.drain()
                 data = await frame(r)
@@ -137,11 +146,18 @@ async def tap(r, w, lane, node):
             while True:
                 data = await frame(src)
                 cid, = struct.unpack_from(">i", data, 4)
-                api, ver = pending.pop(cid)
-                if api in (0,3):
-                    stage = "fixed" if repaired and lane == "repair" else lane
+                api, ver, request = pending.pop(cid)
+                if api in (0,3) or (kip and api == 18):
+                    stage = fixed_name(lane) if lane in repaired else lane
                     row = (stage, node, api, ver, int((out/"killed").exists()))
                     (out/f"{len(frames)}.bin").write_bytes(data[4:])
+                    if api == 18:
+                        (out/f"{len(frames)}.req").write_bytes(request[4:])
+                        # ApiVersions uses response header v0. The error follows correlation ID.
+                        if (stage in mismatch and ver == 5 and (stage=="isolated" or (out/f"{stage}.pending").exists())
+                                and struct.unpack_from(">h", data, 8)[0] == 129 and not mismatch[stage].is_set()):
+                            (out/f"{stage}.trigger").write_text(str(len(frames)))
+                            mismatch[stage].set()
                     frames.append(row)
                 w.write(data)
                 await w.drain()
@@ -159,8 +175,20 @@ async def tap(r, w, lane, node):
             writer.close()
 
 
+async def restore(lane, proxies, client):
+    if kip:
+        await wait_until(mismatch[lane].is_set, 40, client)
+        print(lane, "KIP-1242 mismatch triggered route repair", flush=True)
+        checks = (out/"probe").read_text().splitlines()
+        if any(f"{node} match NONE" not in checks for node in (2,3)):
+            raise RuntimeError("Upstream identity validation failed")
+    proxies[lane].terminate()
+    await wait_until(lambda: proxies[lane].poll() is not None, 5)
+    repaired.add(lane)
+    proxies[lane] = await proxy(lane, True)
+
+
 async def experiment(work):
-    global repaired
     cluster = base64.urlsafe_b64encode(uuid.uuid4().bytes).decode().rstrip("=")
     configs = [config(i, work) for i in nodes]
     formats = [start(f"format{i}", kafka/"bin/kafka-storage.sh", "format", "-t", cluster, "-c", path)
@@ -171,9 +199,15 @@ async def experiment(work):
                for i, path in zip(nodes, configs)]
     await wait_until(lambda: all("Kafka Server started" in (out/f"broker{i}.log").read_text()
                                  for i in nodes), 100, *brokers)
+    if kip:
+        probe = start("probe.log","java","-cp",os.environ["KAFKA_LIBS"],
+                      "kafka44/Probe.java",cluster,out)
+        await wait_until(lambda: probe.poll() is not None, 40)
+        if probe.returncode != 0:
+            raise RuntimeError((out/"probe.log").read_text())
     servers = [await asyncio.start_server(lambda r,w,l=l,i=i: tap(r,w,l,i),
                "127.0.0.1", (n+3)*1000+i) for l,n in lanes.items() for i in nodes]
-    proxies = {l:await proxy(l) for l in lanes}
+    proxies = {l:await proxy(l, warm=kip and l!="good") for l in lanes}
     client = start("client.log","java","-cp",os.environ["KAFKA_LIBS"],"Failover.java",out)
     await wait_until((out/"kill").exists, 100, client, *brokers)
     brokers[0].kill()
@@ -181,12 +215,18 @@ async def experiment(work):
         raise RuntimeError("Broker did not exit by SIGKILL")
     (out/"killed").touch()
     print("Killed partition leader 1 after three warm writes", flush=True)
-    await wait_until(lambda: sum(l=="repair" and api==0 and post for l,_,api,_,post in frames)>=3,
-                     90, client, *brokers[1:])
-    proxies["repair"].terminate()
-    await wait_until(lambda: proxies["repair"].poll() is not None, 5)
-    repaired = True
-    await proxy("repair", True)
+    if kip:
+        await wait_until((out/"after").exists, 90, client, *brokers[1:])
+        for lane in ("stale","unchecked","repair","isolated"):
+            proxies[lane].terminate()
+            await wait_until(lambda: proxies[lane].poll() is not None, 5)
+            proxies[lane] = await proxy(lane)
+        (out/"mapped").touch()
+        await asyncio.gather(*(restore(lane,proxies,client) for lane in mismatch))
+    else:
+        await wait_until(lambda: sum(l=="repair" and api==0 and post for l,_,api,_,post in frames)>=3,
+                         90, client, *brokers[1:])
+        await restore("repair",proxies,client)
     await wait_until(lambda: client.poll() is not None, 60, *brokers[1:])
     print((out/"client.log").read_text(), flush=True)
     assert client.returncode == 0

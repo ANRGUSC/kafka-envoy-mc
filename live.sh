@@ -3,6 +3,7 @@ set -euo pipefail
 unset PYTHONOPTIMIZE
 cd "$(dirname "$0")"
 source ./runtime.sh
+if [[ $kv == 4.4.0 ]]; then export DUPLICATE_SOURCE=kafka44/KafkaDecision.java; fi
 work=$(mktemp -d)
 out=$(mktemp -d "$PWD/evidence/run.XXXXXXXX")
 echo "Run logs: $out"
@@ -59,7 +60,9 @@ for mode in true false; do
         [ -f "$dir/ready" ] && break
         sleep .05
     done
-    java -Dlog4j.configuration="file:$k/config/tools-log4j.properties" -cp "$k/libs/*" Experiment.java "$mode" "$dir"
+    logopt="-Dlog4j.configuration=file:$k/config/tools-log4j.properties"
+    if [[ $kv == 4.4.0 ]]; then logopt="-Dlog4j2.configurationFile=$k/config/tools-log4j2.yaml"; fi
+    java "$logopt" -cp "$k/libs/*" Experiment.java "$mode" "$dir"
     kill "$relay"
     wait "$relay" || true
     unset relay

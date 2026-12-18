@@ -1,5 +1,7 @@
 # Can a producer get stuck after a leader crash?
 
+This page covers Kafka 3.8.1 and 3.9.1. See [KIP-1242](KIP1242.md) for the separate 4.4.0 experiment.
+
 **We observed a retry loop ending in a timeout.** With the correct Envoy configuration the write succeeded after failover in all four version pairs. A deliberately incorrect route kept forwarding requests to a follower even as Kafka repeatedly returned current metadata. Restarting just that route's Envoy instance with the right mapping let a pending write complete without a second application send.
 
 This distinguishes three phenomena. A client may have old metadata, a proxy may forward fresh metadata's endpoint incorrectly, and a model may allow retries forever. Here we reproduced the second with live traffic. The third occurs in the model when we remove the deadline. We found no evidence of an infinite livelock in the tested producer.

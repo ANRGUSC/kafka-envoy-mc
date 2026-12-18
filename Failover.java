@@ -12,6 +12,7 @@ class Failover {
     static final String topic = "move";
     static final TopicPartition tp = new TopicPartition(topic, 0);
     static Path dir;
+    static boolean kip;
 
     static Properties config(int port) {
         Properties p = new Properties();
@@ -44,6 +45,12 @@ class Failover {
 
     static KafkaProducer<String,String> producer(int port) {
         var p = config(port);
+        if (kip) {
+            p.put("metadata.cluster.check.enable", Boolean.toString(port != 33001));
+            p.put("metadata.recovery.strategy", "rebootstrap");
+            p.put("bootstrap.servers", "127.0.0.1:" + (port == 34001 ? port : port + 2));
+            p.put("max.block.ms", "18000");
+        }
         p.put("acks", "all");
         p.put("enable.idempotence", "true");
         p.put("delivery.timeout.ms", "12000");
@@ -55,25 +62,35 @@ class Failover {
 
     public static void main(String[] args) throws Exception {
         dir = Path.of(args[0]);
+        kip = Files.readString(dir.resolve("versions")).startsWith("4.4.");
         var base = config(31002);
         try (var admin = Admin.create(base);
              var good = producer(21001);
              var stale = producer(22001);
-             var repair = producer(23001)) {
+             var repair = producer(23001);
+             var unchecked = kip ? producer(33001) : null;
+             var isolated = kip ? producer(34001) : null) {
             admin.createTopics(List.of(new NewTopic(topic, Map.of(0, List.of(1,2,3)))
                 .configs(Map.of("min.insync.replicas", "2")))).all().get();
             waitLeader(admin, true);
-            var clients = List.of(good, stale, repair);
-            var names = List.of("good", "stale", "repair");
-            for (int i=0; i<3; i++)
+            var clients = kip ? List.of(good, stale, repair, unchecked, isolated) : List.of(good, stale, repair);
+            var names = List.of("good", "stale", "repair", "unchecked", "isolated");
+            for (int i=0; i<clients.size(); i++)
                 clients.get(i).send(new ProducerRecord<>(topic, 0, "k", "warm-"+names.get(i))).get();
             Files.createFile(dir.resolve("kill"));
             while (!Files.exists(dir.resolve("killed"))) Thread.sleep(50);
             waitLeader(admin, false);
+            if (kip) while (!Files.exists(dir.resolve("mapped"))) Thread.sleep(25);
             var sends = new ArrayList<Future<RecordMetadata>>();
-            for (int i=0; i<3; i++)
-                sends.add(clients.get(i).send(new ProducerRecord<>(topic, 0, "k", names.get(i))));
-            for (int i=0; i<3; i++) {
+            for (int i=0; i<clients.size(); i++) {
+                var future = clients.get(i).send(new ProducerRecord<>(topic, 0, "k", names.get(i)));
+                sends.add(future);
+                if (kip && names.get(i).equals("repair")) {
+                    if (future.isDone()) throw new AssertionError("Expected pending send");
+                    Files.createFile(dir.resolve(names.get(i)+".pending"));
+                }
+            }
+            for (int i=0; i<clients.size(); i++) {
                 String result;
                 try {
                     var ack = sends.get(i).get(25, TimeUnit.SECONDS);
@@ -98,7 +115,14 @@ class Failover {
                     for (var r : reader.poll(Duration.ofMillis(300))) values.add(r.value());
                 System.out.println("Read back " + values);
                 Collections.sort(values);
-                if (end != 5 || !values.equals(List.of("good","repair","warm-good","warm-repair","warm-stale")))
+                var expected = new ArrayList<>(List.of("good","repair","warm-good","warm-repair","warm-stale"));
+                if (kip) {
+                    expected.add("warm-isolated");
+                    expected.add("warm-unchecked");
+                    if (Files.readString(dir.resolve("isolated.result")).equals("ack")) expected.add("isolated");
+                    Collections.sort(expected);
+                }
+                if (end != expected.size() || !values.equals(expected))
                     throw new AssertionError(values);
             }
         }
