@@ -2,6 +2,12 @@
 
 [![Kafka through Envoy](https://github.com/ANRGUSC/kafka-envoy-mc/actions/workflows/check.yml/badge.svg)](https://github.com/ANRGUSC/kafka-envoy-mc/actions/workflows/check.yml)
 
+## Broker failure and stale proxy routes
+
+**Can retries get stuck even when Kafka reports the correct new leader?** We killed the partition leader in a three-node KRaft cluster. The producer with correct Envoy routing succeeded. With two Envoy upstreams deliberately swapped, the producer repeatedly reached a follower and timed out. Repairing the route during retries let the pending write finish. The real deadline bounds the retry loop. [Experiment, results and model limitations](FAILOVER.md).
+
+## Lost acknowledgment
+
 **What happens if Kafka stores a record but the producer never receives the acknowledgment?**
 Send one record, discard the first successful response, and watch the Java producer reconnect through Envoy. Compare the log with a prediction from [Stateright-TL](https://github.com/ANRGUSC/stateright-tl) using [Stateright-Frontends](https://github.com/ANRGUSC/stateright-frontends).
 
@@ -23,14 +29,15 @@ cd kafka-envoy-mc
 ./run.sh               # model and trace replay
 ./live.sh              # Kafka 3.9.1 with Envoy 1.33.2
 ./live.sh 3.8.1 1.34.1 # select a different pair
-./matrix.sh            # all four pairs, both producer settings
+./failover.sh          # real broker crash, three routes, trace replay
+./matrix.sh            # both experiments on all four version pairs
 ```
 
 Or open [Actions](https://github.com/ANRGUSC/kafka-envoy-mc/actions/workflows/check.yml) and inspect the live step and evidence artifact. A successful run requires the expected counterexamples as well as the positive checks.
 
-The scripts download checksum-pinned binaries to the user cache. Allow about 1 GB for runtime downloads and extraction plus Rust build space. Use an isolated development machine with free loopback ports 19092, 29092, 39092 and 39093. Run one experiment at a time. All listeners are local, plaintext and temporary. Each run creates fresh broker storage and retains logs under `evidence/run.*`. The versions are experimental fixtures.
+The scripts download checksum-pinned binaries to the user cache. Allow about 1 GB for runtime downloads and extraction plus Rust build space. Use an isolated development machine with free loopback ports 19092, 29092, 39092 and 39093. The failover test uses ports 1000*n + i for n=21 through 29, 31 and 32 and i=1,2,3. Run one experiment at a time. All listeners are local, plaintext and temporary. Each run creates fresh broker storage and retains logs under `evidence/run.*`. The versions are experimental fixtures.
 
-## What executes
+## What executes in the lost-acknowledgment test
 
 ```mermaid
 flowchart LR
@@ -59,6 +66,6 @@ Edges include terminal self-loops. In all four cases success implies an append, 
 
 The model permits one clean leader move that preserves the log and sequence state, one lost reply, and an unbounded loop of retries on stale routes. Every other enabled operation makes progress. The deliberately stale policy illustrates the need for route refresh. The live producer has a finite retry budget.
 
-**Scope.** The live experiment has one broker, one partition and one producer session. It validates the lost-reply case. Leader change and stale metadata are model-only. The checker abstracts TCP forwarding and scheduling. It does not explore Envoy's internal C++ state, a Kafka-aware rewriting filter, replication, crashes or arbitrary deployments. Agreement on these observations is evidence for this scenario, not a refinement proof or a general compatibility guarantee.
+**Scope of this first model.** The lost-acknowledgment experiment has one broker, one partition and one producer session. It validates the lost-reply case. The stale client in this first model is hypothetical. The [separate failover experiment](FAILOVER.md) tests real elections and a deliberately stale proxy mapping. The checker abstracts TCP forwarding and scheduling. It does not explore Envoy's internal C++ state, a Kafka-aware rewriting filter, replication, crashes or arbitrary deployments. Agreement on these observations is evidence for this scenario, not a refinement proof or a general compatibility guarantee.
 
-[setup.sh](setup.sh) pins Frontends at `1e12dfc`, which depends on Stateright-TL at `4542ae3`. See [live.sh](live.sh) for the release URLs and hashes.
+[setup.sh](setup.sh) pins Frontends at `1e12dfc`, which depends on Stateright-TL at `4542ae3`. See [runtime.sh](runtime.sh) for the release URLs and hashes.
