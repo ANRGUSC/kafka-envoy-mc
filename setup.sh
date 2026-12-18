@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 set -eu
 cd "$(dirname "$0")"
 rev=1e12dfcf3b85180473ea8a54c7165e9869d92887

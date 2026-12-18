@@ -13,4 +13,9 @@ jobs:
       - name: Check and replay
         run: bash run.sh
       - name: Live Kafka and Envoy experiment
-        run: bash live.sh
+        run: bash matrix.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-evidence
+          path: evidence/

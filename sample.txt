@@ -1,0 +1,30 @@
+idempotence=True, refresh=True: 32 states, 43 edges
+  Verified success implies append
+  Verified at most one append
+  Verified eventual success
+  Witness lost reply and leader move
+    producer sends > Envoy forwards > Kafka appends > lose reply and reconnect > producer sends > Envoy forwards > Kafka deduplicates > elect B > producer receives success
+idempotence=True, refresh=False: 22 states, 32 edges
+  Verified success implies append
+  Verified at most one append
+  Violated eventual success
+    elect B
+    repeat: producer sends > Envoy forwards > old leader rejects > reuse stale endpoint
+  Witness lost reply and leader move
+    producer sends > Envoy forwards > Kafka appends > lose reply and reconnect > producer sends > Envoy forwards > Kafka deduplicates > elect B > producer receives success
+idempotence=False, refresh=True: 32 states, 43 edges
+  Verified success implies append
+  Violated at most one append
+    producer sends > Envoy forwards > Kafka appends > lose reply and reconnect > producer sends > Envoy forwards > Kafka appends
+  Verified eventual success
+  Witness lost reply and leader move
+    producer sends > Envoy forwards > Kafka appends > lose reply and reconnect > producer sends > Envoy forwards > Kafka appends > elect B > producer receives success
+idempotence=False, refresh=False: 22 states, 32 edges
+  Verified success implies append
+  Violated at most one append
+    producer sends > Envoy forwards > Kafka appends > lose reply and reconnect > producer sends > Envoy forwards > Kafka appends
+  Violated eventual success
+    elect B
+    repeat: producer sends > Envoy forwards > old leader rejects > reuse stale endpoint
+  Witness lost reply and leader move
+    producer sends > Envoy forwards > Kafka appends > lose reply and reconnect > producer sends > Envoy forwards > Kafka appends > elect B > producer receives success

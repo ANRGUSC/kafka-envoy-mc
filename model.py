@@ -4,6 +4,8 @@ from collections import deque
 from pathlib import Path
 import json
 import sys
+import os
+import subprocess
 
 import stateright as sr
 
@@ -17,7 +19,20 @@ class State:
     records: int = 0
 
 
-def transitions(s, idem, refresh):
+def duplicate_table():
+    # Sample all inputs to the bounded Kafka predicate once, outside BFS.
+    if "KAFKA_LIBS" not in os.environ:
+        return (False, True)
+    rows = subprocess.check_output(
+        ["java", "-cp", os.environ["KAFKA_LIBS"], "KafkaDecision.java"],
+        text=True).splitlines()
+    print("Kafka findDuplicateBatch (empty, prior append):", rows)
+    if len(rows) != 2 or not set(rows) <= {"true", "false"}:
+        raise ValueError(rows)
+    return tuple(row == "true" for row in rows)
+
+
+def transitions(s, idem, refresh, duplicate):
     if s.phase == "done":
         return
     if s.leader == 0:
@@ -30,7 +45,7 @@ def transitions(s, idem, refresh):
     elif s.phase == "broker":
         if s.route != s.leader:
             yield "old leader rejects", replace(s, phase="metadata")
-        elif idem and s.records:
+        elif idem and duplicate[s.records]:
             yield "Kafka deduplicates", replace(s, phase="reply")
         else:
             yield "Kafka appends", replace(s, phase="reply", records=s.records + 1)
@@ -59,11 +74,12 @@ def enumerate_graph(m):
                 queue.append(t)
                 seen.add(t)
     assert any(s.phase == "done" and s.lost and s.leader for s in seen)
-    return len(seen), edges, sorted(counts)
+    # TL adds one stuttering edge for each terminal state.
+    return len(seen), edges + sum(s.phase == "done" for s in seen), sorted(counts)
 
 
-def check(idem, refresh, walk_only):
-    m = sr.Model([State()], lambda s: transitions(s, idem, refresh))
+def check(idem, refresh, walk_only, duplicate):
+    m = sr.Model([State()], lambda s: transitions(s, idem, refresh, duplicate))
     n, e, counts = enumerate_graph(m)
     print(f"idempotence={idem}, refresh={refresh}: {n} states, {e} edges")
     assert counts == ([1] if idem else [2])
@@ -91,12 +107,13 @@ def check(idem, refresh, walk_only):
 
 if __name__ == "__main__":
     walk = sys.argv[1:] == ["--walk"]
+    duplicate = duplicate_table()
     predictions = {}
     for idem in (True, False):
         for refresh in (True, False):
-            counts = check(idem, refresh, walk)
+            counts = check(idem, refresh, walk, duplicate)
             if refresh:
                 predictions[str(idem).lower()] = counts
     if not walk:
         Path("evidence").mkdir(exist_ok=True)
-        Path("evidence/predictions.json").write_text(json.dumps(predictions))
+        Path(os.getenv("PREDICTIONS", "evidence/predictions.json")).write_text(json.dumps(predictions))
