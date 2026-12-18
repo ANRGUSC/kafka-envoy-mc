@@ -17,6 +17,7 @@ class State:
     target: int = 0
     misses: int = 0
     fixed: bool = False
+    ready: bool = False
 
 
 def check(d):
@@ -51,10 +52,11 @@ def check(d):
         target = int(node)
         assert cache[lane] == int(cached) == leader
         assert routes[stage][cache[lane]-1] == target
-        assert answers.setdefault(target, decision) == decision
+        answers.setdefault(target, set()).add(decision)
         observed[lane].append((stage, target, decision))
-    assert answers[leader] == "NONE"
-    assert answers[5-leader] == "NOT_LEADER_OR_FOLLOWER:retry:refresh"
+    rejection = "NOT_LEADER_OR_FOLLOWER:retry:refresh"
+    assert "NONE" in answers[leader] and answers[leader] <= {"NONE", rejection}
+    assert answers[5-leader] == {rejection}
     assert refreshes["stale"] >= 2
 
     def graph(lane, deadline):
@@ -65,6 +67,8 @@ def check(d):
                 yield f"elect {leader}", replace(s, phase="metadata")
                 return
             # Time and protocol actions interleave. No bound on retries per time bin.
+            if not s.ready:
+                yield "leader ready", replace(s, ready=True)
             if deadline:
                 age = s.age + 1
                 yield "tick", replace(s, age=age, phase="timeout" if expiry[age] else s.phase)
@@ -75,12 +79,13 @@ def check(d):
                 node = routes[stage][s.endpoint-1]
                 yield f"forward {node}", replace(s, phase="response", target=node)
             elif s.phase == "response":
-                reply = answers[s.target]
+                # Metadata can advertise the successor before it accepts writes.
+                reply = "NONE" if s.ready and s.target == leader else rejection
                 if reply == "NONE":
                     yield "success", replace(s, phase="ack")
                 elif reply.endswith(":retry:refresh") and retry[s.age]:
                     count = min(s.misses+1, 3)
-                    patch = lane == "repair" and count == 3
+                    patch = lane == "repair" and not s.fixed and count == 3
                     yield "reject", replace(s, phase="patch" if patch else "metadata", misses=count)
             elif s.phase == "patch":
                 yield "restore mapping", replace(s, fixed=True, phase="metadata")
@@ -89,7 +94,8 @@ def check(d):
     result = {}
     for lane, trace in observed.items():
         retries = sum(decision != "NONE" for _, _, decision in trace)
-        assert (retries >= 3 if lane != "good" else retries == 0)
+        if lane != "good":
+            assert retries >= 3
         outcome = (d/f"{lane}.result").read_text()
         assert outcome == ("timeout" if lane == "stale" else "ack")
         print(lane, "rejections", retries, "leader metadata replies", refreshes[lane], outcome)
@@ -97,10 +103,11 @@ def check(d):
         ack = sr.atom("ack", lambda s: s.phase == "ack")
         resolved = sr.atom("resolved", lambda s: s.phase in ("ack","timeout"))
         tick = sr.step("time advances", lambda s,a,t: a == "tick")
+        readiness = sr.step("leader eventually ready", lambda s,a,t: a == "leader ready")
         for deadline in (False, True):
             m = graph(lane, deadline)
             props = [sr.invariant("only leader acknowledges", lambda s:
-                                  s.phase != "ack" or s.target == leader),
+                                  s.phase != "ack" or (s.target == leader and s.ready)),
                      sr.reachable("can succeed", lambda s: s.phase == "ack")]
             expected = ["Verified", "Unreachable" if lane == "stale" else "Witness"]
             if deadline:
@@ -108,7 +115,7 @@ def check(d):
                                     resolved.eventually(), sr.weak(tick)))
                 expected.append("Verified")
             else:
-                props.append(sr.ltl("success without deadline", ack.eventually()))
+                props.append(sr.ltl("success without deadline", ack.eventually(), sr.weak(readiness)))
                 expected.append("Violated" if lane == "stale" else "Verified")
             report = m.check(*props, backend="stateright-tl")
             assert report.complete and [r.verdict for r in report.results] == expected
@@ -133,11 +140,27 @@ def check(d):
             assert s.fixed == (stage == "fixed")
             take("refresh")
             take(f"forward {target}")
-            take("success" if decision == "NONE" else "reject")
+            if decision == "NONE":
+                take("leader ready")
+                take("success")
+            else:
+                take("reject")
         if outcome == "timeout":
             take("tick")
             take("tick")
         assert s.phase == outcome
+        if lane == "good":
+            # CI 50391327358, Kafka 3.8.1 / Envoy 1.33.2.
+            # Correct upstream, two transient rejections, then success.
+            s = m.initial[0]
+            take(f"elect {leader}")
+            for action in ("reject", "reject", "success"):
+                take("refresh")
+                take(f"forward {leader}")
+                if action == "success":
+                    take("leader ready")
+                take(action)
+            assert s.phase == "ack"
     (d/"summary.json").write_text(json.dumps(result, indent=2)+"\n")
 
 
