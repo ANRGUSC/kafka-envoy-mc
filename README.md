@@ -75,3 +75,7 @@ The model permits one clean leader move that preserves the log and sequence stat
 **Scope of this first model.** The lost-acknowledgment experiment has one broker, one partition and one producer session. It validates the lost-reply case. The stale client in this first model is hypothetical. The [separate failover experiment](FAILOVER.md) tests real elections and a deliberately stale proxy mapping. The checker abstracts TCP forwarding and scheduling. It does not explore Envoy's internal C++ state, a Kafka-aware rewriting filter, replication, crashes or arbitrary deployments. Agreement on these observations is evidence for this scenario, not a refinement proof or a general compatibility guarantee.
 
 [setup.sh](setup.sh) pins Frontends at `1e12dfc`, which depends on Stateright-TL at `4542ae3`. See [runtime.sh](runtime.sh) for the release URLs and hashes.
+
+## Contributing
+
+We welcome contributions, including AI-assisted work. See [CONTRIBUTING.md](CONTRIBUTING.md) for project-specific starting points and review guidelines.
