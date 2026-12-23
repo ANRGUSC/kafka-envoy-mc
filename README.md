@@ -79,3 +79,7 @@ The model permits one clean leader move that preserves the log and sequence stat
 ## Contributing
 
 We welcome contributions, including AI-assisted work. See [CONTRIBUTING.md](CONTRIBUTING.md) for project-specific starting points and review guidelines.
+
+## License
+
+Original project code is available under the [BSD 3-Clause License](LICENSE). Third-party material retains its own terms.
